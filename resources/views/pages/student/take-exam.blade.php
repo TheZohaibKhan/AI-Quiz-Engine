@@ -291,81 +291,86 @@ new #[Title('Take Exam')] class extends Component {
         $grader = app(AnswerGrader::class);
 
         foreach ($questions as $question) {
-            $answerData = $this->answers[$question->id] ?? null;
-            $given = AnswerGrader::valueOf($answerData);
-            $flagged = is_array($answerData) && ($answerData['flagged'] ?? false);
-            $language = is_array($answerData) ? (string) ($answerData['language'] ?? '') : '';
+            try {
+                $answerData = $this->answers[$question->id] ?? null;
+                $given = AnswerGrader::valueOf($answerData);
+                $flagged = is_array($answerData) && ($answerData['flagged'] ?? false);
+                $language = is_array($answerData) ? (string) ($answerData['language'] ?? '') : '';
 
-            // Keep ONLY what the student typed – grading fields are added below by the server,
-            // so nobody can fake a score from the browser.
-            $this->answers[$question->id] = ['value' => $given, 'flagged' => (bool) $flagged];
+                // Keep ONLY what the student typed – grading fields are added below by the server,
+                // so nobody can fake a score from the browser.
+                $this->answers[$question->id] = ['value' => $given, 'flagged' => (bool) $flagged];
 
-            if ($question->type === QuestionType::Coding) {
-                $this->answers[$question->id]['language'] = $language;
-            }
+                if ($question->type === QuestionType::Coding) {
+                    $this->answers[$question->id]['language'] = $language;
+                }
 
-            if (trim($given) === '') {
-                continue;
-            }
-
-            if ($question->type === QuestionType::Coding) {
-                $config = $question->codingConfig();
-
-                if (! in_array($language, $config['languages'], true)) {
+                if (trim($given) === '') {
                     continue;
                 }
 
-                if ($language === 'html') {
-                    if ($grader->htmlMatches($given, $config['html_reference'])) {
+                if ($question->type === QuestionType::Coding) {
+                    $config = $question->codingConfig();
+
+                    if (! in_array($language, $config['languages'], true)) {
+                        continue;
+                    }
+
+                    if ($language === 'html') {
+                        if ($grader->htmlMatches($given, $config['html_reference'])) {
+                            $correct++;
+                        }
+
+                        continue;
+                    }
+
+                    $result = app(CodeRunner::class)->grade($language, $given, $config['tests'], $grader);
+                    $this->answers[$question->id]['coding'] = $result;
+
+                    if ($result['passed']) {
                         $correct++;
                     }
 
                     continue;
                 }
 
-                $result = app(CodeRunner::class)->grade($language, $given, $config['tests'], $grader);
-                $this->answers[$question->id]['coding'] = $result;
-
-                if ($result['passed']) {
+                // Spacing / capital letters / HTML structure are checked first – instant and free.
+                if ($grader->matches($given, (string) $question->correct_answer, $question->type === QuestionType::ShortAnswer)) {
                     $correct++;
+
+                    continue;
                 }
 
-                continue;
-            }
+                if ($question->type === QuestionType::ShortAnswer) {
+                    try {
+                        $result = (new AutoGraderAgent(
+                            $question->question,
+                            $question->correct_answer
+                        ))->prompt(
+                            $given,
+                            provider: ResolvedProviders::list()
+                        );
 
-            // Spacing / capital letters / HTML structure are checked first – instant and free.
-            if ($grader->matches($given, (string) $question->correct_answer, $question->type === QuestionType::ShortAnswer)) {
-                $correct++;
+                        $this->answers[$question->id] = [
+                            'value'          => $given,
+                            'flagged'        => (bool) $flagged,
+                            'raw_answer'     => $given,
+                            'ai_score'       => $result['score'],
+                            'ai_explanation' => $result['explanation'],
+                            'ai_suggestion'  => $result['suggestion'],
+                            'ai_graded'      => true,
+                        ];
 
-                continue;
-            }
-
-            if ($question->type === QuestionType::ShortAnswer) {
-                try {
-                    $result = (new AutoGraderAgent(
-                        $question->question,
-                        $question->correct_answer
-                    ))->prompt(
-                        $given,
-                        provider: ResolvedProviders::list()
-                    );
-
-                    $this->answers[$question->id] = [
-                        'value'          => $given,
-                        'flagged'        => (bool) $flagged,
-                        'raw_answer'     => $given,
-                        'ai_score'       => $result['score'],
-                        'ai_explanation' => $result['explanation'],
-                        'ai_suggestion'  => $result['suggestion'],
-                        'ai_graded'      => true,
-                    ];
-
-                    if ($result['is_correct']) {
-                        $correct++;
+                        if ($result['is_correct']) {
+                            $correct++;
+                        }
+                    } catch (\Throwable) {
+                        // AI unavailable – the lenient local check above already said "not a match".
                     }
-                } catch (\Throwable) {
-                    // AI unavailable – the lenient local check above already said "not a match".
                 }
+            } catch (\Throwable $e) {
+                // Never let one question stop the whole submission.
+                logger()->warning('Grading failed for a question', ['question' => $question->id, 'error' => $e->getMessage()]);
             }
         }
 

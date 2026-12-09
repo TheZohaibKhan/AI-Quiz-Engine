@@ -29,6 +29,18 @@ class AnswerGrader
     /** Is the stored answer correct? (used when grading AND on every results screen) */
     public function isCorrect(Question $question, mixed $answerData): bool
     {
+        try {
+            return $this->decide($question, $answerData);
+        } catch (\Throwable $e) {
+            // A grading problem must never break the submit button or the results page.
+            logger()->warning('AnswerGrader failed', ['error' => $e->getMessage()]);
+
+            return false;
+        }
+    }
+
+    private function decide(Question $question, mixed $answerData): bool
+    {
         $given = self::valueOf($answerData);
 
         if (trim($given) === '') {
@@ -53,15 +65,17 @@ class AnswerGrader
 
     /**
      * Lenient comparison of text / code.
-     * For short answers the teacher may write several accepted answers separated by ||
+     * $shortAnswer = true: the teacher may write several accepted answers separated by ||,
+     * and HTML answers are compared by structure. Multiple-choice options are always
+     * compared as whole text (never by structure), so a wrong option can never slip through.
      */
-    public function matches(string $given, string $expected, bool $allowAlternatives = true): bool
+    public function matches(string $given, string $expected, bool $shortAnswer = true): bool
     {
-        if ($this->singleMatch($given, $expected)) {
+        if ($this->singleMatch($given, $expected, $shortAnswer)) {
             return true;
         }
 
-        if (! $allowAlternatives || ! str_contains($expected, '||')) {
+        if (! $shortAnswer || ! str_contains($expected, '||')) {
             return false;
         }
 
@@ -70,7 +84,7 @@ class AnswerGrader
                 continue;
             }
 
-            if ($this->singleMatch($given, $candidate)) {
+            if ($this->singleMatch($given, $candidate, true)) {
                 return true;
             }
         }
@@ -78,7 +92,7 @@ class AnswerGrader
         return false;
     }
 
-    private function singleMatch(string $given, string $expected): bool
+    private function singleMatch(string $given, string $expected, bool $structural = true): bool
     {
         $a = $this->normalize($given);
         $b = $this->normalize($expected);
@@ -93,7 +107,7 @@ class AnswerGrader
                 return true;
             }
 
-            if ($this->looksLikeHtml($expected) && $this->looksLikeHtml($given)) {
+            if ($structural && $this->looksLikeHtml($expected) && $this->looksLikeHtml($given)) {
                 return $this->htmlMatches($given, $expected);
             }
         }
@@ -140,6 +154,19 @@ class AnswerGrader
      * Spacing, indentation, attribute order, upper/lower case are ignored.
      */
     public function htmlMatches(string $given, string $reference): bool
+    {
+        if (! class_exists(\DOMDocument::class)) {
+            return false;
+        }
+
+        try {
+            return $this->htmlMatchesUnsafe($given, $reference);
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function htmlMatchesUnsafe(string $given, string $reference): bool
     {
         $ref = $this->htmlTree($reference);
         $stu = $this->htmlTree($given);
