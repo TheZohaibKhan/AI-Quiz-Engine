@@ -289,7 +289,9 @@ new #[Title('Take Exam')] class extends Component {
         $questions = $this->exam->questions;
         $correct = 0;
         $grader = app(AnswerGrader::class);
+        $slow = []; // answers that need the online compiler or the AI: checked AFTER the exam is saved
 
+        // ── Phase 1: instant marking (no internet) ──
         foreach ($questions as $question) {
             try {
                 $answerData = $this->answers[$question->id] ?? null;
@@ -297,7 +299,7 @@ new #[Title('Take Exam')] class extends Component {
                 $flagged = is_array($answerData) && ($answerData['flagged'] ?? false);
                 $language = is_array($answerData) ? (string) ($answerData['language'] ?? '') : '';
 
-                // Keep ONLY what the student typed – grading fields are added below by the server,
+                // Keep ONLY what the student typed – grading fields are added by the server,
                 // so nobody can fake a score from the browser.
                 $this->answers[$question->id] = ['value' => $given, 'flagged' => (bool) $flagged];
 
@@ -320,21 +322,13 @@ new #[Title('Take Exam')] class extends Component {
                         if ($grader->htmlMatches($given, $config['html_reference'])) {
                             $correct++;
                         }
-
-                        continue;
-                    }
-
-                    $result = app(CodeRunner::class)->grade($language, $given, $config['tests'], $grader);
-                    $this->answers[$question->id]['coding'] = $result;
-
-                    if ($result['passed']) {
-                        $correct++;
+                    } else {
+                        $slow[] = [$question, $given, $language, (bool) $flagged];
                     }
 
                     continue;
                 }
 
-                // Spacing / capital letters / HTML structure are checked first – instant and free.
                 if ($grader->matches($given, (string) $question->correct_answer, $question->type === QuestionType::ShortAnswer)) {
                     $correct++;
 
@@ -342,48 +336,77 @@ new #[Title('Take Exam')] class extends Component {
                 }
 
                 if ($question->type === QuestionType::ShortAnswer) {
-                    try {
-                        $result = (new AutoGraderAgent(
-                            $question->question,
-                            $question->correct_answer
-                        ))->prompt(
-                            $given,
-                            provider: ResolvedProviders::list()
-                        );
-
-                        $this->answers[$question->id] = [
-                            'value'          => $given,
-                            'flagged'        => (bool) $flagged,
-                            'raw_answer'     => $given,
-                            'ai_score'       => $result['score'],
-                            'ai_explanation' => $result['explanation'],
-                            'ai_suggestion'  => $result['suggestion'],
-                            'ai_graded'      => true,
-                        ];
-
-                        if ($result['is_correct']) {
-                            $correct++;
-                        }
-                    } catch (\Throwable) {
-                        // AI unavailable – the lenient local check above already said "not a match".
-                    }
+                    $slow[] = [$question, $given, $language, (bool) $flagged];
                 }
             } catch (\Throwable $e) {
-                // Never let one question stop the whole submission.
                 logger()->warning('Grading failed for a question', ['question' => $question->id, 'error' => $e->getMessage()]);
             }
         }
 
-        $score = $questions->count() > 0
-            ? (int) round(($correct / $questions->count()) * 100)
-            : 0;
+        $total = $questions->count();
+        $scoreOf = fn (int|float $c): int => $total > 0 ? (int) round(($c / $total) * 100) : 0;
 
+        // Save the submission straight away, so it can never be lost.
         $this->attempt->update([
             'answers'           => $this->answers,
-            'score'             => $score,
+            'score'             => $scoreOf($correct),
             'completed_at'      => now(),
             'submission_reason' => $reason,
         ]);
+
+        // ── Phase 2: slow marking (online compiler + AI) with a time limit ──
+        if ($slow !== []) {
+            $deadline = microtime(true) + 35;
+
+            foreach ($slow as [$question, $given, $language, $flagged]) {
+                if (microtime(true) > $deadline) {
+                    break;
+                }
+
+                try {
+                    if ($question->type === QuestionType::Coding) {
+                        $config = $question->codingConfig();
+                        $result = app(CodeRunner::class)->grade($language, $given, $config['tests'], $grader, $deadline);
+                        $this->answers[$question->id]['coding'] = $result;
+
+                        if ($result['passed']) {
+                            $correct++;
+                        }
+
+                        continue;
+                    }
+
+                    $result = (new AutoGraderAgent(
+                        $question->question,
+                        $question->correct_answer
+                    ))->prompt(
+                        $given,
+                        provider: ResolvedProviders::list()
+                    );
+
+                    $this->answers[$question->id] = [
+                        'value'          => $given,
+                        'flagged'        => $flagged,
+                        'raw_answer'     => $given,
+                        'ai_score'       => $result['score'],
+                        'ai_explanation' => $result['explanation'],
+                        'ai_suggestion'  => $result['suggestion'],
+                        'ai_graded'      => true,
+                    ];
+
+                    if ($result['is_correct']) {
+                        $correct++;
+                    }
+                } catch (\Throwable $e) {
+                    logger()->warning('Slow grading failed', ['question' => $question->id, 'error' => $e->getMessage()]);
+                }
+            }
+
+            $this->attempt->update([
+                'answers' => $this->answers,
+                'score'   => $scoreOf($correct),
+            ]);
+        }
 
         GenerateAttemptEmbeddingJob::dispatch($this->attempt);
 

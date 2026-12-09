@@ -117,11 +117,16 @@ class CodeRunner
      * @param  array<int, array{input?: string, output?: string}>  $tests
      * @return array{passed: bool, total: int, passed_count: int, results: array<int, array<string, mixed>>, error: ?string}
      */
-    public function grade(string $language, string $code, array $tests, AnswerGrader $grader): array
+    public function grade(string $language, string $code, array $tests, AnswerGrader $grader, ?float $deadline = null): array
     {
         $out = ['passed' => false, 'total' => count($tests), 'passed_count' => 0, 'results' => [], 'error' => null];
 
         foreach ($tests as $i => $test) {
+            if ($deadline !== null && microtime(true) > $deadline) {
+                $out['error'] = 'Time ran out while testing. Ask your teacher to press "Re-grade all".';
+                break;
+            }
+
             $run = $this->run($language, $code, (string) ($test['input'] ?? ''));
 
             if ($run['error']) {
@@ -161,7 +166,7 @@ class CodeRunner
                 return [...$blank, 'error' => 'The free compiler has no version of this language right now. Please try again later.'];
             }
 
-            $response = Http::acceptJson()->timeout(40)->post($base.'/api/compile.json', [
+            $response = Http::acceptJson()->timeout(20)->post($base.'/api/compile.json', [
                 'compiler' => $compiler,
                 'code' => $code,
                 'stdin' => $stdin,
@@ -201,7 +206,7 @@ class CodeRunner
         $list = Cache::get('coding.wandbox.compilers');
 
         if (! is_array($list) || $list === []) {
-            $res = Http::acceptJson()->timeout(20)->get($base.'/api/list.json');
+            $res = Http::acceptJson()->timeout(10)->get($base.'/api/list.json');
             $list = $res->successful() ? ($res->json() ?? []) : [];
 
             if ($list) {

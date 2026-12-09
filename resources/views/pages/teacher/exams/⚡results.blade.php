@@ -5,6 +5,7 @@ use App\Models\Attempt;
 use App\Models\Exam;
 use App\Models\Question;
 use App\Services\AnswerGrader;
+use App\Services\CodeRunner;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
 use Livewire\Component;
@@ -26,10 +27,38 @@ new #[Title('Exam Results')] class extends Component {
         $grader = app(AnswerGrader::class);
         $questions = $this->exam->questions;
         $changed = 0;
+        $pending = 0;
+        $deadline = microtime(true) + 40;
 
         foreach ($this->exam->attempts()->completed()->get() as $attempt) {
             $answers = $attempt->answers ?? [];
             $correct = 0;
+            $dirty = false;
+
+            // Coding answers that were never tested (compiler busy / time ran out) are tested now.
+            foreach ($questions as $question) {
+                $a = $answers[$question->id] ?? null;
+                $config = $question->codingConfig();
+
+                if (! $config || ! is_array($a) || ($a['language'] ?? '') === 'html' || trim((string) ($a['value'] ?? '')) === '') {
+                    continue;
+                }
+
+                $needsRun = ! isset($a['coding']) || ! empty($a['coding']['error']);
+
+                if (! $needsRun || ! in_array($a['language'] ?? '', $config['languages'], true)) {
+                    continue;
+                }
+
+                if (microtime(true) > $deadline) {
+                    $pending++;
+
+                    continue;
+                }
+
+                $answers[$question->id]['coding'] = app(CodeRunner::class)->grade($a['language'], $a['value'], $config['tests'], $grader, $deadline);
+                $dirty = true;
+            }
 
             foreach ($questions as $question) {
                 if ($grader->isCorrect($question, $answers[$question->id] ?? null)) {
@@ -39,8 +68,8 @@ new #[Title('Exam Results')] class extends Component {
 
             $score = $questions->count() > 0 ? (int) round(($correct / $questions->count()) * 100) : 0;
 
-            if ($score !== $attempt->score) {
-                $attempt->update(['score' => $score]);
+            if ($score !== $attempt->score || $dirty) {
+                $attempt->update(['score' => $score, 'answers' => $answers]);
                 $changed++;
             }
         }
@@ -51,7 +80,8 @@ new #[Title('Exam Results')] class extends Component {
             'toast',
             variant: 'success',
             heading: 'Re-grading complete',
-            text: $changed > 0 ? "{$changed} student score(s) were updated." : 'All scores were already up to date.'
+            text: ($changed > 0 ? "{$changed} student score(s) were updated." : 'All scores were already up to date.')
+                .($pending > 0 ? " {$pending} coding answer(s) are still waiting – click Re-grade all again." : '')
         );
     }
 
