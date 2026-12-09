@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\RateLimiter;
 use Laravel\Ai\Streaming\Events\TextDelta;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Url;
 use Livewire\Component;
@@ -35,6 +36,16 @@ new #[Title('Take Exam')] class extends Component {
     public array $hints = [];
 
     public bool $timedOut = false;
+
+    /** Questions still waiting for the online compiler / AI after the exam was saved. @var array<int, int> */
+    #[Locked]
+    public array $slowQueue = [];
+
+    #[Locked]
+    public ?string $resultsUrl = null;
+
+    #[Locked]
+    public bool $submitting = false;
 
     /** Last "Run code" result per coding question. @var array<int|string, array<string, mixed>> */
     public array $runResults = [];
@@ -255,6 +266,29 @@ new #[Title('Take Exam')] class extends Component {
     }
 
     /**
+     * Save the attempt. If the live database has not received the newest column
+     * (submission_reason) yet, save again without it instead of failing the whole submit.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function saveAttempt(array $data): void
+    {
+        try {
+            $this->attempt->update($data);
+        } catch (\Throwable $e) {
+            if (! array_key_exists('submission_reason', $data)) {
+                throw $e;
+            }
+
+            logger()->warning('Saving with submission_reason failed, retrying without it', ['error' => $e->getMessage()]);
+
+            unset($data['submission_reason']);
+            $this->attempt->refresh();
+            $this->attempt->update($data);
+        }
+    }
+
+    /**
      * Shared submission flow for manual, timeout and tab-switch submissions.
      */
     private function completeExam(string $reason): void
@@ -347,79 +381,12 @@ new #[Title('Take Exam')] class extends Component {
         $scoreOf = fn (int|float $c): int => $total > 0 ? (int) round(($c / $total) * 100) : 0;
 
         // Save the submission straight away, so it can never be lost.
-        $this->attempt->update([
+        $this->saveAttempt([
             'answers'           => $this->answers,
             'score'             => $scoreOf($correct),
             'completed_at'      => now(),
             'submission_reason' => $reason,
         ]);
-
-        // ── Phase 2: slow marking (online compiler + AI) with a time limit ──
-        if ($slow !== []) {
-            $deadline = microtime(true) + 35;
-
-            foreach ($slow as [$question, $given, $language, $flagged]) {
-                if (microtime(true) > $deadline) {
-                    break;
-                }
-
-                try {
-                    if ($question->type === QuestionType::Coding) {
-                        $config = $question->codingConfig();
-                        $result = app(CodeRunner::class)->grade($language, $given, $config['tests'], $grader, $deadline);
-                        $this->answers[$question->id]['coding'] = $result;
-
-                        if ($result['passed']) {
-                            $correct++;
-                        }
-
-                        continue;
-                    }
-
-                    $result = (new AutoGraderAgent(
-                        $question->question,
-                        $question->correct_answer
-                    ))->prompt(
-                        $given,
-                        provider: ResolvedProviders::list()
-                    );
-
-                    $this->answers[$question->id] = [
-                        'value'          => $given,
-                        'flagged'        => $flagged,
-                        'raw_answer'     => $given,
-                        'ai_score'       => $result['score'],
-                        'ai_explanation' => $result['explanation'],
-                        'ai_suggestion'  => $result['suggestion'],
-                        'ai_graded'      => true,
-                    ];
-
-                    if ($result['is_correct']) {
-                        $correct++;
-                    }
-                } catch (\Throwable $e) {
-                    logger()->warning('Slow grading failed', ['question' => $question->id, 'error' => $e->getMessage()]);
-                }
-            }
-
-            $this->attempt->update([
-                'answers' => $this->answers,
-                'score'   => $scoreOf($correct),
-            ]);
-        }
-
-        GenerateAttemptEmbeddingJob::dispatch($this->attempt);
-
-        // Broadcast live submission counter to teacher dashboard.
-        if (config('broadcasting.default') === 'reverb') {
-            $completedCount = $this->exam->attempts()->completed()->count();
-
-            AttemptSubmittedEvent::dispatch(
-                $this->exam->id,
-                $completedCount,
-                auth()->user()->name,
-            );
-        }
 
         if ($reason === 'timeout') {
             $this->dispatch(
@@ -437,10 +404,119 @@ new #[Title('Take Exam')] class extends Component {
             );
         }
 
-        $this->redirect(
-            route('student.attempts.results', $this->attempt),
-            navigate: true
-        );
+        // The slow work (online compiler, AI marking, background extras) now runs in small
+        // separate steps from the "Submitting…" screen. The browser moves on to the results
+        // page after at most ~45 seconds, whatever happens.
+        $this->slowQueue = array_map(fn (array $item): int => $item[0]->id, $slow);
+        $this->resultsUrl = route('student.attempts.results', $this->attempt);
+        $this->submitting = true;
+    }
+
+    /**
+     * Called again and again by the "Submitting…" screen. Handles ONE slow answer per call.
+     * Returns true while there is more to do.
+     */
+    public function gradeNext(): bool
+    {
+        if (! $this->submitting || ! $this->attempt || ! $this->attempt->isCompleted()) {
+            return false;
+        }
+
+        if ($this->slowQueue !== []) {
+            $questionId = array_shift($this->slowQueue);
+            $question = $this->exam->questions->firstWhere('id', $questionId);
+
+            if ($question) {
+                try {
+                    $this->gradeSlowAnswer($question);
+                } catch (\Throwable $e) {
+                    logger()->warning('Slow grading failed', ['question' => $questionId, 'error' => $e->getMessage()]);
+                }
+            }
+
+            return true;
+        }
+
+        // Nice-to-have extras. If one fails or is slow, the result is already safe.
+        try {
+            GenerateAttemptEmbeddingJob::dispatch($this->attempt)->onConnection('database');
+        } catch (\Throwable $e) {
+            logger()->warning('Embedding job could not be queued', ['error' => $e->getMessage()]);
+        }
+
+        try {
+            if (config('broadcasting.default') === 'reverb') {
+                AttemptSubmittedEvent::dispatch(
+                    $this->exam->id,
+                    $this->exam->attempts()->completed()->count(),
+                    auth()->user()->name,
+                );
+            }
+        } catch (\Throwable $e) {
+            logger()->warning('Live counter failed', ['error' => $e->getMessage()]);
+        }
+
+        $this->submitting = false;
+
+        return false;
+    }
+
+    private function gradeSlowAnswer(\App\Models\Question $question): void
+    {
+        $grader = app(AnswerGrader::class);
+        $answer = $this->answers[$question->id] ?? [];
+        $given = AnswerGrader::valueOf($answer);
+        $flagged = (bool) ($answer['flagged'] ?? false);
+        $language = (string) ($answer['language'] ?? '');
+
+        if (trim($given) === '') {
+            return;
+        }
+
+        if ($question->type === QuestionType::Coding) {
+            $config = $question->codingConfig();
+
+            if (! in_array($language, $config['languages'], true) || $language === 'html') {
+                return;
+            }
+
+            $this->answers[$question->id]['coding'] = app(CodeRunner::class)
+                ->grade($language, $given, $config['tests'], $grader, microtime(true) + 25);
+        } else {
+            $result = (new AutoGraderAgent(
+                $question->question,
+                $question->correct_answer
+            ))->prompt(
+                $given,
+                provider: ResolvedProviders::list()
+            );
+
+            $this->answers[$question->id] = [
+                'value'          => $given,
+                'flagged'        => $flagged,
+                'raw_answer'     => $given,
+                'ai_score'       => $result['score'],
+                'ai_explanation' => $result['explanation'],
+                'ai_suggestion'  => $result['suggestion'],
+                'ai_graded'      => true,
+            ];
+        }
+
+        // Re-count the score from scratch, so it is always consistent.
+        $correct = 0;
+
+        foreach ($this->exam->questions as $q) {
+            if ($grader->isCorrect($q, $this->answers[$q->id] ?? null)) {
+                $correct++;
+            }
+        }
+
+        $total = $this->exam->questions->count();
+
+        $this->saveAttempt([
+            'answers' => $this->answers,
+            'score'   => $total > 0 ? (int) round(($correct / $total) * 100) : 0,
+        ]);
     }
 
     #[Computed]
@@ -842,4 +918,34 @@ new #[Title('Take Exam')] class extends Component {
             @endif
         </div>
     </form>
+
+    {{-- Shown after Submit: marks slow answers in small steps, then opens the results page --}}
+    @if ($submitting)
+        <div
+            wire:key="submitting-overlay"
+            data-url="{{ $resultsUrl }}"
+            x-data="{
+                async run(url) {
+                    const stop = Date.now() + 45000;
+                    try {
+                        let more = true;
+                        while (more && Date.now() < stop) {
+                            more = await Promise.race([
+                                this.$wire.gradeNext(),
+                                new Promise((resolve) => setTimeout(() => resolve(false), 40000)),
+                            ]);
+                        }
+                    } catch (e) {}
+                    if (window.Livewire && window.Livewire.navigate) { window.Livewire.navigate(url); } else { window.location.href = url; }
+                }
+            }"
+            x-init="run($el.dataset.url)"
+            style="position:fixed; inset:0; z-index:9999; background:rgba(255,255,255,.94); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:.75rem; text-align:center; padding:2rem;"
+        >
+            <div style="width:42px; height:42px; border:4px solid #CCFBF1; border-top-color:#0F766E; border-radius:9999px; animation:spin 1s linear infinite;"></div>
+            <div style="font-size:1.1rem; font-weight:700;">Your exam is submitted</div>
+            <div style="font-size:.9rem; color:#52525B; max-width:26rem;">We are checking your code and written answers. Your results will open in a moment – please don't close this page.</div>
+            <style>@keyframes spin { to { transform: rotate(360deg); } }</style>
+        </div>
+    @endif
 </div>
