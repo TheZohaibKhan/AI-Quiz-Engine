@@ -44,7 +44,7 @@ new #[Title('Exam Results')] class extends Component {
                     continue;
                 }
 
-                $needsRun = ! isset($a['coding']) || ! empty($a['coding']['error']);
+                $needsRun = ! isset($a['coding']) || ! empty($a['coding']['error']) || ! ($a['coding']['passed'] ?? false);
 
                 if (! $needsRun || ! in_array($a['language'] ?? '', $config['languages'], true)) {
                     continue;
@@ -56,7 +56,7 @@ new #[Title('Exam Results')] class extends Component {
                     continue;
                 }
 
-                $answers[$question->id]['coding'] = app(CodeRunner::class)->grade($a['language'], $a['value'], $config['tests'], $grader, $deadline);
+                $answers[$question->id]['coding'] = app(CodeRunner::class)->grade($a['language'], $a['value'], $config['tests'], $grader, $deadline, $config['output_mode']);
                 $dirty = true;
             }
 

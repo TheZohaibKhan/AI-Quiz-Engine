@@ -37,3 +37,19 @@ it('compares program output while ignoring line endings and trailing spaces', fu
     expect($g->outputMatches("Hello  \r\n5\r\n\r\n", "Hello\n5"))->toBeTrue();
     expect($g->outputMatches("Hello\n6", "Hello\n5"))->toBeFalse();
 });
+
+it('ignores punctuation in plain short answers but keeps multiple choice strict', function () {
+    $g = new AnswerGrader;
+
+    expect($g->matches('A-2 B-3 C-1', 'A-2, B-3, C-1', true))->toBeTrue();
+    expect($g->matches('A-2 B-1 C-3', 'A-2, B-3, C-1', true))->toBeFalse();
+    expect($g->matches('A-2 B-3 C-1', 'A-2, B-3, C-1', false))->toBeFalse();
+});
+
+it('accepts program output that contains the expected answer in flexible mode', function () {
+    $g = new AnswerGrader;
+
+    expect($g->outputMatches('Enter two integers: 10 + 20 = 30', '30'))->toBeTrue();
+    expect($g->outputMatches('result 130', '30'))->toBeFalse();
+    expect($g->outputMatches('Enter: 30', '30', 'exact'))->toBeFalse();
+});

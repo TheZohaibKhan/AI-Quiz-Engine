@@ -481,7 +481,7 @@ new #[Title('Take Exam')] class extends Component {
             }
 
             $this->answers[$question->id]['coding'] = app(CodeRunner::class)
-                ->grade($language, $given, $config['tests'], $grader, microtime(true) + 25);
+                ->grade($language, $given, $config['tests'], $grader, microtime(true) + 25, $config['output_mode']);
         } else {
             $result = (new AutoGraderAgent(
                 $question->question,

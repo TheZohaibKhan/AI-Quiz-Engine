@@ -39,6 +39,8 @@ new #[Title('Manage Questions')] class extends Component {
 
     public string $codingHtml = '';
 
+    public string $codingMode = 'flexible';
+
     // --- AI generation panel ---
     public bool $showAiPanel = false;
 
@@ -100,6 +102,7 @@ new #[Title('Manage Questions')] class extends Component {
         $this->codingLanguages = $coding['languages'] ?? ['python'];
         $this->codingTests = $coding['tests'] ?: [['input' => '', 'output' => '']];
         $this->codingHtml = $coding['html_reference'] ?? '';
+        $this->codingMode = $coding['output_mode'] ?? 'flexible';
 
         $this->showForm = true;
         $this->showAiPanel = false;
@@ -154,6 +157,7 @@ new #[Title('Manage Questions')] class extends Component {
                 ], $this->codingTests))
                 : [],
             'html_reference' => $needsHtml ? $this->codingHtml : '',
+            'output_mode'    => $this->codingMode === 'exact' ? 'exact' : 'flexible',
         ];
 
         $data = [
@@ -568,6 +572,7 @@ new #[Title('Manage Questions')] class extends Component {
         $this->codingLanguages = ['python'];
         $this->codingTests = [['input' => '', 'output' => '']];
         $this->codingHtml = '';
+        $this->codingMode = 'flexible';
         $this->resetValidation();
     }
 };
@@ -1040,6 +1045,14 @@ new #[Title('Manage Questions')] class extends Component {
                                 <flux:heading size="sm">Test cases (C, C++, Java, Python, JavaScript, PHP)</flux:heading>
                                 <flux:text size="sm">The student's code is run once per test case. The answer is correct only if the program's output matches the expected output of every test. Spacing at the end of lines is ignored. Students never see these tests.</flux:text>
                             </div>
+
+                            <flux:field>
+                                <flux:label>How should the output be checked?</flux:label>
+                                <flux:select wire:model="codingMode">
+                                    <flux:select.option value="flexible">Flexible – expected output must appear in the output (ignores capitals, extra spaces and text like "Enter two numbers:")</flux:select.option>
+                                    <flux:select.option value="exact">Exact – output must be exactly the same</flux:select.option>
+                                </flux:select>
+                            </flux:field>
 
                             @foreach ($codingTests as $ti => $test)
                                 <div wire:key="ctest-{{ $ti }}" style="border:1px solid #E4E4E7; border-radius:10px; padding:.75rem; display:grid; gap:.6rem;">

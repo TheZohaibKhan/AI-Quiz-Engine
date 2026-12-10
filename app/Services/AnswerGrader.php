@@ -101,6 +101,15 @@ class AnswerGrader
             return true;
         }
 
+        // Plain-text short answers: punctuation never matters ("A-2, B-3, C-1" == "A-2 B-3 C-1").
+        if ($structural && ! $this->looksLikeCode($expected)) {
+            $tokens = $this->tokens($b);
+
+            if ($tokens !== '' && $tokens === $this->tokens($a)) {
+                return true;
+            }
+        }
+
         if ($this->looksLikeCode($expected)) {
             // Code: spaces and line breaks do not matter at all.
             if ($this->squash($a) === $this->squash($b)) {
@@ -128,6 +137,14 @@ class AnswerGrader
         $text = trim($text);
 
         return rtrim($text, " .;");
+    }
+
+    /** Only the letters and digits, separated by single spaces. */
+    private function tokens(string $text): string
+    {
+        preg_match_all('/[\p{L}\p{N}]+/u', $text, $m);
+
+        return implode(' ', $m[0]);
     }
 
     private function squash(string $text): string
@@ -336,11 +353,32 @@ class AnswerGrader
         return (bool) (($answerData['coding']['passed'] ?? false));
     }
 
-    /** Compare program output: ignore Windows line endings and trailing spaces. */
-    public function outputMatches(string $actual, string $expected): bool
+    /**
+     * Compare program output.
+     *  exact    : same text (Windows line endings and spaces at line ends are ignored)
+     *  flexible : exact, OR the expected text appears as whole words/numbers inside the output,
+     *             ignoring capital letters and extra spaces. So a program that also prints
+     *             "Enter two numbers:" before the answer "30" still passes.
+     */
+    public function outputMatches(string $actual, string $expected, string $mode = 'flexible'): bool
     {
         $clean = fn (string $s): string => rtrim(implode("\n", array_map('rtrim', explode("\n", str_replace("\r\n", "\n", $s)))));
 
-        return $clean($actual) === $clean($expected);
+        if ($clean($actual) === $clean($expected)) {
+            return true;
+        }
+
+        if ($mode !== 'flexible') {
+            return false;
+        }
+
+        $norm = fn (string $s): string => trim(preg_replace('/\s+/u', ' ', mb_strtolower($s)) ?? $s);
+        $e = $norm($expected);
+
+        if ($e === '') {
+            return false;
+        }
+
+        return (bool) preg_match('/(?<![\p{L}\p{N}])'.preg_quote($e, '/').'(?![\p{L}\p{N}])/u', $norm($actual));
     }
 }

@@ -204,6 +204,10 @@ new #[Title('Exam Results')] class extends Component {
                         <flux:text size="sm" style="color:{{ ($tr['passed'] ?? false) ? '#16A34A' : '#B91C1C' }};">
                             Test {{ $tr['test'] }}: {{ $tr['status'] }}@if (! empty($tr['message'])) — {{ $tr['message'] }}@endif
                         </flux:text>
+                        @if (! ($tr['passed'] ?? false) && ! empty($tr['output']))
+                            <flux:text size="sm">Your program printed:</flux:text>
+                            <pre style="{{ $codeStyle }}">{{ $tr['output'] }}</pre>
+                        @endif
                     @endforeach
                 @endif
 

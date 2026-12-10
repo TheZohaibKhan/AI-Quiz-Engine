@@ -64,7 +64,7 @@ class Question extends Model
      * Settings of a coding question: languages, test cases, html_reference.
      * They live in the existing `options` JSON column, so no database change is needed.
      *
-     * @return array{languages: array<int, string>, tests: array<int, array{input: string, output: string}>, html_reference: string}|null
+     * @return array{languages: array<int, string>, tests: array<int, array{input: string, output: string}>, html_reference: string, output_mode: string}|null
      */
     public function codingConfig(): ?array
     {
@@ -78,6 +78,7 @@ class Question extends Model
             'languages' => array_values($o['languages'] ?? ['python']),
             'tests' => array_values($o['tests'] ?? []),
             'html_reference' => (string) ($o['html_reference'] ?? ''),
+            'output_mode' => ($o['output_mode'] ?? 'flexible') === 'exact' ? 'exact' : 'flexible',
         ];
     }
 

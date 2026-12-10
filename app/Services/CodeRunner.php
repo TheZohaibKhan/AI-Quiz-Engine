@@ -117,7 +117,7 @@ class CodeRunner
      * @param  array<int, array{input?: string, output?: string}>  $tests
      * @return array{passed: bool, total: int, passed_count: int, results: array<int, array<string, mixed>>, error: ?string}
      */
-    public function grade(string $language, string $code, array $tests, AnswerGrader $grader, ?float $deadline = null): array
+    public function grade(string $language, string $code, array $tests, AnswerGrader $grader, ?float $deadline = null, string $mode = 'flexible'): array
     {
         $out = ['passed' => false, 'total' => count($tests), 'passed_count' => 0, 'results' => [], 'error' => null];
 
@@ -134,13 +134,14 @@ class CodeRunner
                 break;
             }
 
-            $ok = $run['ok'] && $grader->outputMatches($run['stdout'], (string) ($test['output'] ?? ''));
+            $ok = $run['ok'] && $grader->outputMatches($run['stdout'], (string) ($test['output'] ?? ''), $mode);
 
             $out['results'][] = [
                 'test' => $i + 1,
                 'passed' => $ok,
                 'status' => $run['ok'] ? ($ok ? 'Passed' : 'Wrong output') : $run['status'],
                 'message' => $run['ok'] ? null : Str::limit($run['stderr'], 300, '…'),
+                'output' => Str::limit(trim($run['stdout']), 300, '…'),
             ];
 
             $out['passed_count'] += $ok ? 1 : 0;
