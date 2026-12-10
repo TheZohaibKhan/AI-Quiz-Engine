@@ -151,6 +151,9 @@ new #[Title('Exam Results')] class extends Component {
                 $isCoding = $question->type === QuestionType::Coding;
                 $codeLike = $isCoding || str_contains((string) $rawAnswer, "\n") || $question->expectsCode();
                 $codingResult = $isCoding && is_array($given) ? ($given['coding'] ?? null) : null;
+                $langLabel = ($isCoding && is_array($given) && ! empty($given['language']))
+                    ? (\App\Services\CodeRunner::LANGUAGES[$given['language']]['label'] ?? $given['language'])
+                    : null;
                 $codeStyle = 'white-space:pre-wrap; font-family:ui-monospace,Menlo,Consolas,monospace; font-size:.8rem; background:#F4F4F5; border-radius:8px; padding:.5rem .7rem; margin:.25rem 0 0;';
             @endphp
             <div class="bento-flat space-y-2" style="{{ $isCorrect
@@ -183,7 +186,7 @@ new #[Title('Exam Results')] class extends Component {
 
                 @if ($codeLike && filled($rawAnswer))
                     <flux:text size="sm">
-                        Your answer@if ($isCoding && is_array($given) && ($given['language'] ?? null)) ({{ \App\Services\CodeRunner::LANGUAGES[$given['language']]['label'] ?? $given['language'] }})@endif:
+                        Your answer {{ $langLabel ? '('.$langLabel.')' : '' }}:
                     </flux:text>
                     <pre style="{{ $codeStyle }}">{{ $rawAnswer }}</pre>
                 @else
